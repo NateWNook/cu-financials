@@ -4,6 +4,8 @@ A small data pipeline and lookup app for federally insured U.S. credit unions.
 Search any credit union by name and see its total assets, income, return on
 average assets (ROAA) and return on net worth.
 
+**Live app: <https://natewnook.github.io/cu-financials/>**
+
 All figures come from the NCUA 5300 Call Report quarterly data, which is public.
 
 ## What is in this repository
