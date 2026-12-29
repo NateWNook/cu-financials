@@ -77,6 +77,22 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(two["roaa"], -0.8)   # -3 * 12/9 = -4; -4 / 500
         self.assertEqual(two["roe"], -9.52)   # -4 / 42
 
+    def test_previous_quarters(self):
+        self.assertEqual(build_dataset.previous_quarters(2026, 9, 3), ["2025-12", "2026-03", "2026-06"])
+        self.assertEqual(len(build_dataset.previous_quarters(2026, 9, 8)), 8)
+        self.assertEqual(build_dataset.previous_quarters(2026, 9, 8)[0], "2024-09")
+
+    def test_asset_history(self):
+        dataset = build_dataset.build(self.current, self.prior, [self.prior])
+        self.assertEqual(dataset["history_periods"], ["2025-12", "2026-09"])
+        by_name = {r["name"]: r for r in dataset["credit_unions"]}
+        self.assertEqual(by_name["EXAMPLE ONE"]["assets_history"], [900, 1100])
+        self.assertEqual(by_name["NEW CHARTER"]["assets_history"], [None, 200])
+
+    def test_history_defaults_to_current_quarter_only(self):
+        self.assertEqual(self.dataset["history_periods"], ["2026-09"])
+        self.assertEqual(self.by_name["EXAMPLE ONE"]["assets_history"], [1100])
+
     def test_no_prior_year_end(self):
         new = self.by_name["NEW CHARTER"]
         self.assertFalse(new["prior_year_end_available"])

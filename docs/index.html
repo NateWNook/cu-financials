@@ -48,6 +48,23 @@
   dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 10px 0 0; }
   dl.defs dt { font-weight: 600; color: var(--ink); }
   dl.defs dd { margin: 0; }
+  .chart { margin-top: 18px; position: relative; }
+  .chart h3 { margin: 0; font-size: 14px; font-weight: 650; }
+  .chart .sub { margin: 2px 0 8px; color: var(--muted); font-size: 13px; }
+  .chart svg { width: 100%; height: auto; display: block; overflow: visible; }
+  .chart .grid { stroke: var(--line); stroke-width: 1; }
+  .chart .axis { fill: var(--muted); font-size: 12px; }
+  .chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+  .chart .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; display: none; }
+  .chart .endlabel { fill: var(--ink); font-size: 12.5px; font-weight: 600; }
+  .chart .tip { position: absolute; display: none; pointer-events: none; background: var(--ink); color: #fff;
+    padding: 4px 9px; border-radius: 6px; font-size: 12.5px; white-space: nowrap; transform: translate(-50%, -135%); }
+  .chart details { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .chart details summary { cursor: pointer; }
+  .chart details table { width: auto; margin-top: 6px; }
+  .chart details th, .chart details td { padding: 4px 12px; position: static; background: none; text-transform: none; letter-spacing: 0; font-size: 13px; cursor: default; }
+  .chart details td:first-child { min-width: 0; font-weight: 400; }
 </style>
 </head>
 <body>
@@ -99,6 +116,7 @@
 (function () {
   var MAX_ROWS = 100;
   var all = [], view = [], sortKey = "total_assets", sortDir = -1, selected = null;
+  var periods = [];
   var q = document.getElementById("q"), stateSel = document.getElementById("state");
   var rows = document.getElementById("rows"), statusEl = document.getElementById("status");
   var detail = document.getElementById("detail");
@@ -192,8 +210,104 @@
       n.textContent = "No prior year-end filing was found, so ratios use the current quarter's balances.";
       detail.appendChild(n);
     }
+    if (periods.length && cu.assets_history) detail.appendChild(assetChart(cu.assets_history));
     detail.style.display = "block";
     if (!quiet) render();
+  }
+
+
+  var SVG = "http://www.w3.org/2000/svg";
+  function el(name, attrs, text) {
+    var n = document.createElementNS(SVG, name);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function quarterLabel(period, long) {
+    var p = period.split("-"), q = "Q" + (parseInt(p[1], 10) / 3);
+    return long ? q + " " + p[0] : q + " \u2019" + p[0].slice(2);
+  }
+  function niceStep(span, count) {
+    var raw = span / count, mag = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), r = raw / mag;
+    return (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10) * mag;
+  }
+  function assetChart(values) {
+    var box = document.createElement("div"); box.className = "chart";
+    var pts = [];
+    values.forEach(function (v, i) { if (v !== null && v !== undefined) pts.push({ i: i, v: v }); });
+    var h = document.createElement("h3");
+    h.textContent = "Total assets by quarter, " + quarterLabel(periods[0], true) + " to " + quarterLabel(periods[periods.length - 1], true);
+    box.appendChild(h);
+    var sub = document.createElement("p"); sub.className = "sub"; box.appendChild(sub);
+    if (pts.length < 2) { sub.textContent = "Not enough quarterly filings in this period to draw a trend."; return box; }
+    var first = pts[0], last = pts[pts.length - 1], change = (last.v - first.v) / first.v * 100;
+    sub.textContent = (change >= 0 ? "Up " : "Down ") + Math.abs(change).toFixed(1) + "% from " +
+      quarterLabel(periods[first.i], true) + " to " + quarterLabel(periods[last.i], true) +
+      (pts.length < values.length ? ". Quarters with no filing are left blank." : ".");
+
+    var W = 720, H = 230, L = 66, R = 70, T = 14, B = 30;
+    var lo = Math.min.apply(null, pts.map(function (p) { return p.v; }));
+    var hi = Math.max.apply(null, pts.map(function (p) { return p.v; }));
+    if (hi === lo) { hi = lo * 1.05 + 1; lo = lo * 0.95; }
+    var step = niceStep(hi - lo, 3);
+    var y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+    function x(i) { return L + (W - L - R) * (values.length === 1 ? 0.5 : i / (values.length - 1)); }
+    function y(v) { return T + (H - T - B) * (1 - (v - y0) / (y1 - y0)); }
+
+    var svg = el("svg", { viewBox: "0 0 " + W + " " + H, role: "img",
+      "aria-label": "Line chart of total assets by quarter. " + sub.textContent });
+    for (var t = y0; t <= y1 + step / 2; t += step) {
+      svg.appendChild(el("line", { "class": "grid", x1: L, x2: W - R, y1: y(t), y2: y(t) }));
+      svg.appendChild(el("text", { "class": "axis", x: L - 8, y: y(t) + 4, "text-anchor": "end" }, money(t).replace(/\.0+(?=[BMK])/, "")));
+    }
+    values.forEach(function (v, i) {
+      svg.appendChild(el("text", { "class": "axis", x: x(i), y: H - 8, "text-anchor": "middle" }, quarterLabel(periods[i])));
+    });
+    var d = "", pen = false;
+    values.forEach(function (v, i) {
+      if (v === null || v === undefined) { pen = false; return; }
+      d += (pen ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1) + " "; pen = true;
+    });
+    svg.appendChild(el("path", { "class": "line", d: d }));
+    var cross = el("line", { "class": "cross", y1: T, y2: H - B }); svg.appendChild(cross);
+    var dots = pts.map(function (p) {
+      var c = el("circle", { "class": "dot", cx: x(p.i), cy: y(p.v), r: 4 }); svg.appendChild(c); return c;
+    });
+    svg.appendChild(el("text", { "class": "endlabel", x: x(last.i) + 10, y: y(last.v) + 4 }, money(last.v)));
+    var hit = el("rect", { x: L - 10, y: T, width: W - L - R + 20, height: H - T - B, fill: "transparent" });
+    svg.appendChild(hit);
+    box.appendChild(svg);
+
+    var tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip);
+    function show(evt) {
+      var r = svg.getBoundingClientRect(), px = (evt.clientX - r.left) / r.width * W, best = 0;
+      pts.forEach(function (p, k) { if (Math.abs(x(p.i) - px) < Math.abs(x(pts[best].i) - px)) best = k; });
+      var p = pts[best];
+      cross.setAttribute("x1", x(p.i)); cross.setAttribute("x2", x(p.i)); cross.style.display = "block";
+      dots.forEach(function (c, k) { c.setAttribute("r", k === best ? 6 : 4); });
+      tip.textContent = quarterLabel(periods[p.i], true) + " \u00b7 " + fullMoney(p.v);
+      var o = box.getBoundingClientRect();
+      tip.style.left = (r.left - o.left + x(p.i) / W * r.width) + "px";
+      tip.style.top = (r.top - o.top + y(p.v) / H * r.height) + "px";
+      tip.style.display = "block";
+    }
+    function hide() { cross.style.display = "none"; tip.style.display = "none"; dots.forEach(function (c) { c.setAttribute("r", 4); }); }
+    hit.addEventListener("mousemove", show); hit.addEventListener("mouseleave", hide);
+    hit.addEventListener("touchstart", function (e) { show(e.touches[0]); }, { passive: true });
+
+    var det = document.createElement("details"), sum = document.createElement("summary");
+    sum.textContent = "View as table"; det.appendChild(sum);
+    var tbl = document.createElement("table"), head = document.createElement("tr");
+    ["Quarter", "Total assets"].forEach(function (c) { var th = document.createElement("th"); th.textContent = c; head.appendChild(th); });
+    tbl.appendChild(head);
+    values.forEach(function (v, i) {
+      var tr = document.createElement("tr");
+      tr.appendChild(cell(quarterLabel(periods[i], true)));
+      tr.appendChild(cell(v === null || v === undefined ? "No filing" : fullMoney(v)));
+      tbl.appendChild(tr);
+    });
+    det.appendChild(tbl); box.appendChild(det);
+    return box;
   }
 
   document.querySelectorAll("th button").forEach(function (b) {
@@ -211,6 +325,7 @@
     .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
     .then(function (d) {
       all = d.credit_unions;
+      periods = d.history_periods || [];
       var states = {};
       all.forEach(function (cu) { cu._name = cu.name.toUpperCase(); if (cu.state) states[cu.state] = 1; });
       Object.keys(states).sort().forEach(function (s) {

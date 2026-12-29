@@ -7,7 +7,10 @@ https://ncua.gov/analysis/credit-union-corporate-call-report-data/quarterly-data
 Inputs
   --current     zip for the reporting quarter, e.g. call-report-data-2026-09.zip
   --prior-ye    zip for the prior year-end, e.g. call-report-data-2025-12.zip
-  --download    fetch both zips from ncua.gov instead of reading local files
+  --history     zips (or cycles with --download) for earlier quarters, used for
+                the asset history chart; with --download and no --history the
+                eight quarters before the reporting quarter are fetched
+  --download    fetch the zips from ncua.gov instead of reading local files
 
 Output
   docs/data/credit_unions.json   one record per credit union
@@ -19,6 +22,7 @@ Metric definitions (all dollar amounts in whole USD as reported)
   total_income_ytd Account 115 (interest income) + Account 117 (non-interest income)
   roaa             annualised net income / average assets
   roe              annualised net income / average net worth (Account 997)
+  assets_history   Account 010 for each quarter listed in history_periods
   Averages use the reporting quarter and the prior year-end. Annualisation
   multiplies year-to-date income by 12 / (month of the reporting quarter).
 
@@ -114,6 +118,40 @@ def load_cycle(zip_path: Path) -> dict:
     return data
 
 
+def load_assets(zip_path: Path) -> dict:
+    """Return {cu_number: total assets (Account 010)} for one quarter."""
+    assets: dict[str, float] = {}
+    found = False
+    with zipfile.ZipFile(zip_path) as zf:
+        for member in sorted(zf.namelist()):
+            upper = Path(member).name.upper()
+            if not (upper.startswith("FS220") and upper.endswith(".TXT")):
+                continue
+            for row in _read_table(zf, member):
+                if "ACCT_010" not in row:
+                    break
+                found = True
+                number = _to_number(row["ACCT_010"])
+                cu = row.get("CU_NUMBER", "").strip()
+                if cu and number is not None:
+                    assets[cu] = number
+    if not found:
+        raise SystemExit(f"{zip_path}: ACCT_010 not found in any FS220 table")
+    return assets
+
+
+def previous_quarters(year: int, month: int, count: int) -> list[str]:
+    """Return the `count` quarter-end cycles before (year, month), oldest first."""
+    cycles = []
+    for _ in range(count):
+        month -= 3
+        if month <= 0:
+            month += 12
+            year -= 1
+        cycles.append(f"{year}-{month:02d}")
+    return cycles[::-1]
+
+
 def cycle_from_name(zip_path: Path) -> tuple[int, int]:
     """Parse (year, month) from a file name ending in YYYY-MM.zip."""
     stem = zip_path.stem
@@ -127,7 +165,7 @@ def _ratio(numerator, denominator):
     return round(numerator / denominator * 100, 2)
 
 
-def build(current_zip: Path, prior_zip: Path) -> dict:
+def build(current_zip: Path, prior_zip: Path, history_zips=()) -> dict:
     year, month = cycle_from_name(current_zip)
     if month not in (3, 6, 9, 12):
         raise SystemExit(f"Unexpected reporting month {month} in {current_zip.name}")
@@ -135,6 +173,11 @@ def build(current_zip: Path, prior_zip: Path) -> dict:
 
     current = load_cycle(current_zip)
     prior = load_cycle(prior_zip)
+
+    # Asset history: earlier quarters oldest first, then the reporting quarter.
+    history = sorted((cycle_from_name(Path(z)), load_assets(Path(z))) for z in history_zips)
+    history = [(c, a) for c, a in history if c < (year, month)]
+    history_periods = ["%d-%02d" % c for c, _ in history] + [f"{year}-{month:02d}"]
 
     records = []
     for cu, row in current.items():
@@ -171,6 +214,7 @@ def build(current_zip: Path, prior_zip: Path) -> dict:
             "roaa": _ratio(annual_income, avg_assets),
             "roe": _ratio(annual_income, avg_net_worth) if avg_net_worth and avg_net_worth > 0 else None,
             "prior_year_end_available": bool(prior_assets),
+            "assets_history": [round(a[cu]) if cu in a else None for _, a in history] + [round(assets)],
         })
 
     records.sort(key=lambda r: r["total_assets"], reverse=True)
@@ -180,6 +224,7 @@ def build(current_zip: Path, prior_zip: Path) -> dict:
         "as_of": f"{year}-{month:02d}",
         "prior_year_end": "%d-%02d" % cycle_from_name(prior_zip),
         "annualisation_factor": annualise,
+        "history_periods": history_periods,
         "count": len(records),
         "credit_unions": records,
     }
@@ -203,7 +248,8 @@ def write_outputs(dataset: dict, out_dir: Path) -> None:
         json.dump(dataset, fh, separators=(",", ":"))
     fields = list(dataset["credit_unions"][0].keys()) if dataset["credit_unions"] else []
     with open(out_dir / "credit_unions.csv", "w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fields)
+        fields = [f for f in fields if f != "assets_history"]
+        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(dataset["credit_unions"])
 
@@ -212,6 +258,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--current", help="zip for the reporting quarter, or a cycle such as 2026-09 with --download")
     parser.add_argument("--prior-ye", help="zip for the prior year-end, or a cycle such as 2025-12 with --download")
+    parser.add_argument("--history", nargs="*", default=None,
+                        help="earlier quarters for the asset history: zip paths, or cycles with --download")
     parser.add_argument("--download", action="store_true", help="fetch the zips from ncua.gov into ./raw")
     parser.add_argument("--out", default=str(Path(__file__).resolve().parent.parent / "docs" / "data"))
     args = parser.parse_args(argv)
@@ -222,10 +270,15 @@ def main(argv=None) -> int:
         raw = Path(__file__).resolve().parent.parent / "raw"
         current_zip = download(args.current, raw)
         prior_zip = download(args.prior_ye, raw)
+        cycles = args.history
+        if cycles is None:
+            cycles = previous_quarters(*cycle_from_name(current_zip), 8)
+        history_zips = [download(cycle, raw) for cycle in cycles]
     else:
         current_zip, prior_zip = Path(args.current), Path(args.prior_ye)
+        history_zips = [Path(z) for z in (args.history or [])]
 
-    dataset = build(current_zip, prior_zip)
+    dataset = build(current_zip, prior_zip, history_zips)
     write_outputs(dataset, Path(args.out))
     print(f"Wrote {dataset['count']} credit unions as of {dataset['as_of']} to {args.out}")
     return 0
