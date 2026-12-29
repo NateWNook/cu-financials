@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U.S. Credit Union Financials</title>
+<style>
+  :root {
+    --ink: #14213d; --muted: #5b6477; --line: #dfe3ea; --bg: #f6f7f9;
+    --card: #ffffff; --accent: #0b6e4f; --neg: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  header { background: var(--ink); color: #fff; padding: 28px 20px 24px; }
+  header h1 { margin: 0 0 4px; font-size: 24px; font-weight: 650; }
+  header p { margin: 0; color: #c9d1e0; }
+  main { max-width: 1120px; margin: 0 auto; padding: 20px; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .search { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .search input, .search select {
+    font: inherit; padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink);
+  }
+  .search input { flex: 1 1 320px; }
+  .search input:focus, .search select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .status { color: var(--muted); margin: 0 0 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  .detail { padding: 18px 20px; margin-bottom: 16px; display: none; }
+  .detail h2 { margin: 0; font-size: 20px; }
+  .detail .where { color: var(--muted); margin: 2px 0 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .tile .label { color: var(--muted); font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; }
+  .tile .value { font-size: 21px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 10px 12px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { white-space: normal; vertical-align: bottom; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+  td:first-child { white-space: normal; min-width: 200px; font-weight: 550; }
+  th { font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: #fafbfc; position: sticky; top: 0; }
+  th button { all: unset; cursor: pointer; }
+  th button:focus-visible { outline: 2px solid var(--accent); }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr.selected { background: #eef6f2; }
+  .neg { color: var(--neg); }
+  footer { color: var(--muted); font-size: 13px; padding: 6px 20px 30px; max-width: 1120px; margin: 0 auto; }
+  footer a { color: var(--accent); }
+  dl.defs { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 10px 0 0; }
+  dl.defs dt { font-weight: 600; color: var(--ink); }
+  dl.defs dd { margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>U.S. Credit Union Financials</h1>
+    <p id="subtitle">Assets, income and returns for federally insured credit unions, from NCUA Call Report data.</p>
+  </div>
+</header>
+
+<main>
+  <div class="search">
+    <input id="q" type="search" placeholder="Search by credit union name, e.g. Navy Federal" aria-label="Search by credit union name" autocomplete="off">
+    <select id="state" aria-label="Filter by state"><option value="">All states</option></select>
+  </div>
+  <p class="status" id="status">Loading data…</p>
+
+  <section class="card detail" id="detail" aria-live="polite"></section>
+
+  <div class="card scroll">
+    <table>
+      <thead>
+        <tr>
+          <th><button data-sort="name">Credit union</button></th>
+          <th><button data-sort="state">Location</button></th>
+          <th><button data-sort="total_assets">Total assets</button></th>
+          <th><button data-sort="net_income_ytd">Net income (YTD)</button></th>
+          <th><button data-sort="total_income_ytd">Total income (YTD)</button></th>
+          <th><button data-sort="roaa">ROAA</button></th>
+          <th><button data-sort="roe">Return on net worth</button></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</main>
+
+<footer>
+  <p id="source"></p>
+  <dl class="defs">
+    <dt>ROAA</dt><dd>Return on average assets: annualised year-to-date net income divided by the average of total assets at the reporting quarter and the prior year-end.</dd>
+    <dt>Return on net worth</dt><dd>Annualised year-to-date net income divided by average net worth, the credit union equivalent of return on equity.</dd>
+    <dt>Total income</dt><dd>Interest income plus non-interest income, year to date.</dd>
+  </dl>
+  <p>Figures are computed from public regulatory filings and are provided for information only.</p>
+</footer>
+
+<script>
+(function () {
+  var MAX_ROWS = 100;
+  var all = [], view = [], sortKey = "total_assets", sortDir = -1, selected = null;
+  var q = document.getElementById("q"), stateSel = document.getElementById("state");
+  var rows = document.getElementById("rows"), statusEl = document.getElementById("status");
+  var detail = document.getElementById("detail");
+
+  function money(n) {
+    if (n === null || n === undefined) return "—";
+    var a = Math.abs(n), s;
+    if (a >= 1e9) s = "$" + (a / 1e9).toFixed(2) + "B";
+    else if (a >= 1e6) s = "$" + (a / 1e6).toFixed(1) + "M";
+    else if (a >= 1e3) s = "$" + (a / 1e3).toFixed(0) + "K";
+    else s = "$" + a.toFixed(0);
+    return n < 0 ? "−" + s : s;
+  }
+  function fullMoney(n) {
+    if (n === null || n === undefined) return "—";
+    return (n < 0 ? "−$" : "$") + Math.abs(n).toLocaleString("en-US");
+  }
+  function pct(n) { return n === null || n === undefined ? "—" : (n < 0 ? "−" : "") + Math.abs(n).toFixed(2) + "%"; }
+  function cls(n) { return n !== null && n !== undefined && n < 0 ? "neg" : ""; }
+  function cell(text, className) {
+    var td = document.createElement("td");
+    td.textContent = text;
+    if (className) td.className = className;
+    return td;
+  }
+
+  function apply() {
+    var terms = q.value.trim().toUpperCase().split(/\s+/).filter(Boolean);
+    var st = stateSel.value;
+    view = all.filter(function (cu) {
+      if (st && cu.state !== st) return false;
+      for (var i = 0; i < terms.length; i++) if (cu._name.indexOf(terms[i]) === -1) return false;
+      return true;
+    });
+    view.sort(function (a, b) {
+      var x = a[sortKey], y = b[sortKey];
+      if (x === null || x === undefined) return 1;
+      if (y === null || y === undefined) return -1;
+      if (typeof x === "string") return sortDir * x.localeCompare(y);
+      return sortDir * (x - y);
+    });
+    render();
+  }
+
+  function render() {
+    rows.textContent = "";
+    view.slice(0, MAX_ROWS).forEach(function (cu) {
+      var tr = document.createElement("tr");
+      if (selected && selected.charter === cu.charter) tr.className = "selected";
+      tr.appendChild(cell(cu.name));
+      tr.appendChild(cell(cu.city + (cu.state ? ", " + cu.state : "")));
+      tr.appendChild(cell(money(cu.total_assets)));
+      tr.appendChild(cell(money(cu.net_income_ytd), cls(cu.net_income_ytd)));
+      tr.appendChild(cell(money(cu.total_income_ytd)));
+      tr.appendChild(cell(pct(cu.roaa), cls(cu.roaa)));
+      tr.appendChild(cell(pct(cu.roe), cls(cu.roe)));
+      tr.addEventListener("click", function () { select(cu); });
+      rows.appendChild(tr);
+    });
+    var shown = Math.min(view.length, MAX_ROWS);
+    statusEl.textContent = view.length === 0
+      ? "No credit unions match that search."
+      : "Showing " + shown.toLocaleString() + " of " + view.length.toLocaleString() + " matching credit unions" +
+        (view.length > MAX_ROWS ? ". Refine the search to narrow the list." : ".");
+    if (view.length === 1) select(view[0], true);
+  }
+
+  function tile(label, value, className) {
+    var d = document.createElement("div"); d.className = "tile";
+    var l = document.createElement("div"); l.className = "label"; l.textContent = label;
+    var v = document.createElement("div"); v.className = "value " + (className || ""); v.textContent = value;
+    d.appendChild(l); d.appendChild(v); return d;
+  }
+
+  function select(cu, quiet) {
+    selected = cu;
+    detail.textContent = "";
+    var h = document.createElement("h2"); h.textContent = cu.name;
+    var w = document.createElement("p"); w.className = "where";
+    w.textContent = cu.city + (cu.state ? ", " + cu.state : "") + " · NCUA charter " + cu.charter;
+    var t = document.createElement("div"); t.className = "tiles";
+    t.appendChild(tile("Total assets", fullMoney(cu.total_assets)));
+    t.appendChild(tile("Net income (YTD)", fullMoney(cu.net_income_ytd), cls(cu.net_income_ytd)));
+    t.appendChild(tile("Total income (YTD)", fullMoney(cu.total_income_ytd)));
+    t.appendChild(tile("Net worth", fullMoney(cu.net_worth)));
+    t.appendChild(tile("ROAA", pct(cu.roaa), cls(cu.roaa)));
+    t.appendChild(tile("Return on net worth", pct(cu.roe), cls(cu.roe)));
+    detail.appendChild(h); detail.appendChild(w); detail.appendChild(t);
+    if (!cu.prior_year_end_available) {
+      var n = document.createElement("p"); n.className = "where";
+      n.textContent = "No prior year-end filing was found, so ratios use the current quarter's balances.";
+      detail.appendChild(n);
+    }
+    detail.style.display = "block";
+    if (!quiet) render();
+  }
+
+  document.querySelectorAll("th button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var k = b.getAttribute("data-sort");
+      if (k === sortKey) sortDir = -sortDir;
+      else { sortKey = k; sortDir = (k === "name" || k === "state") ? 1 : -1; }
+      apply();
+    });
+  });
+  q.addEventListener("input", function () { selected = null; detail.style.display = "none"; apply(); });
+  stateSel.addEventListener("change", apply);
+
+  fetch("data/credit_unions.json")
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (d) {
+      all = d.credit_unions;
+      var states = {};
+      all.forEach(function (cu) { cu._name = cu.name.toUpperCase(); if (cu.state) states[cu.state] = 1; });
+      Object.keys(states).sort().forEach(function (s) {
+        var o = document.createElement("option"); o.value = s; o.textContent = s; stateSel.appendChild(o);
+      });
+      var parts = d.as_of.split("-");
+      var quarter = "Q" + (parseInt(parts[1], 10) / 3) + " " + parts[0];
+      document.getElementById("subtitle").textContent =
+        d.count.toLocaleString() + " federally insured credit unions · NCUA Call Report data as of " + quarter;
+      var src = document.getElementById("source");
+      src.textContent = "Source: ";
+      var a = document.createElement("a"); a.href = d.source_url; a.textContent = d.source;
+      src.appendChild(a);
+      src.appendChild(document.createTextNode(", reporting period " + d.as_of + ", with prior year-end " + d.prior_year_end + " used for averages."));
+      apply();
+    })
+    .catch(function () {
+      statusEl.textContent = "The dataset could not be loaded. Run pipeline/build_dataset.py to generate docs/data/credit_unions.json.";
+    });
+})();
+</script>
+</body>
+</html>

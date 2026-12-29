@@ -1,0 +1,38 @@
+name: Refresh credit union data
+
+# Runs only when started by hand from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      current:
+        description: "Reporting quarter (YYYY-MM), e.g. 2026-09"
+        required: true
+      prior_ye:
+        description: "Prior year-end (YYYY-MM), e.g. 2025-12"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run tests
+        run: python -m unittest discover tests
+      - name: Build dataset from NCUA call report data
+        env:
+          CURRENT: ${{ inputs.current }}
+          PRIOR_YE: ${{ inputs.prior_ye }}
+        run: python pipeline/build_dataset.py --download --current "$CURRENT" --prior-ye "$PRIOR_YE"
+      - name: Commit dataset
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data
+          git diff --cached --quiet || git commit -m "Refresh dataset"
+          git push
